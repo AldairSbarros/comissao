@@ -14,4 +14,5 @@ pytest-asyncio
 python-dateutil
 openpyxl==3.1.5
 pymupdf
+Pillow==10.4.0
 

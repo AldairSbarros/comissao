@@ -26,15 +26,25 @@ def _envelope_claude(texto: str) -> dict:
     return {"content": [{"type": "text", "text": texto}]}
 
 
-# --- Provedor padrao: muse ---
+# --- Provedor padrao: gemini ---
 
-def test_provedor_padrao_e_muse(monkeypatch):
+def test_provedor_padrao_e_gemini(monkeypatch):
     monkeypatch.delenv("OCR_PROVIDER", raising=False)
-    assert ocr.provedor() == "muse"
+    assert ocr.provedor() == "gemini"
 
+
+def test_provedor_invalido_da_erro(monkeypatch):
+    monkeypatch.setenv("OCR_PROVIDER", "gpt-6.1-sol")
+    with pytest.raises(ValueError, match="OCR_PROVIDER inválido"):
+        ocr.provedor()
+    with pytest.raises(ValueError, match="OCR_PROVIDER inválido"):
+        ocr.ocr_disponivel()
+
+
+# --- Provedor alternativo: muse ---
 
 def test_muse_sem_chave_indisponivel(monkeypatch):
-    monkeypatch.delenv("OCR_PROVIDER", raising=False)
+    monkeypatch.setenv("OCR_PROVIDER", "muse")
     monkeypatch.delenv("MODEL_API_KEY", raising=False)
     assert ocr.ocr_disponivel() is False
     with pytest.raises(RuntimeError):
@@ -42,7 +52,7 @@ def test_muse_sem_chave_indisponivel(monkeypatch):
 
 
 def test_muse_extracao_ok(monkeypatch):
-    monkeypatch.delenv("OCR_PROVIDER", raising=False)
+    monkeypatch.setenv("OCR_PROVIDER", "muse")
     monkeypatch.setenv("MODEL_API_KEY", "chave-fake")
     chamadas = {}
 
@@ -67,7 +77,7 @@ def test_muse_extracao_ok(monkeypatch):
 
 
 def test_muse_tolera_cerca_markdown_e_valor_br(monkeypatch):
-    monkeypatch.delenv("OCR_PROVIDER", raising=False)
+    monkeypatch.setenv("OCR_PROVIDER", "muse")
     monkeypatch.setenv("MODEL_API_KEY", "chave-fake")
 
     def fake_post(url, headers=None, json=None, params=None, timeout=None):
@@ -80,7 +90,7 @@ def test_muse_tolera_cerca_markdown_e_valor_br(monkeypatch):
 
 
 def test_muse_http_erro_vira_value_error(monkeypatch):
-    monkeypatch.delenv("OCR_PROVIDER", raising=False)
+    monkeypatch.setenv("OCR_PROVIDER", "muse")
     monkeypatch.setenv("MODEL_API_KEY", "chave-fake")
 
     def fake_post(url, headers=None, json=None, params=None, timeout=None):
