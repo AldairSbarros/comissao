@@ -110,6 +110,10 @@ export default function RecibosSemana({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const pollRef = useRef(0);
+  const MAX_POLLS_OCR = 120; // 120 × 5 s = 10 minutos (o backend aceita até 300 s por página)
+  const pollInicioRef = useRef<number | null>(null);
+  const [ocrSegundos, setOcrSegundos] = useState(0);
+  const [ocrEsgotado, setOcrEsgotado] = useState(false);
 
   // Form da conferência.
   const [tipo, setTipo] = useState("Dízimo");
@@ -120,6 +124,9 @@ export default function RecibosSemana({
   const [dizimistaNome, setDizimistaNome] = useState("");
   const [metodoPagamento, setMetodoPagamento] = useState("Espécie");
   const [observacao, setObservacao] = useState("");
+  const [ultimoLancado, setUltimoLancado] = useState<{
+    dizimistaId: string; dizimistaNome: string; valor: string; tipo: string; metodoPagamento: string;
+  } | null>(null);
 
   const recarregar = useCallback(async () => {
     try {
@@ -141,12 +148,31 @@ export default function RecibosSemana({
     carregarInicial();
   }, [recarregar]);
 
-  // Após o upload, consulta periodicamente até o OCR terminar (ou desistir).
+  // Recibos ainda aguardando OCR e banner de progresso (derivado na
+  // renderização; sem setState dentro de efeito e sem ler ref no render).
+  const aguardandoOcr = pendentes.filter((p) => !p.sugestao_ocr && !p.ocr_erro);
+  const ocrEmAndamento = aguardandoOcr.length > 0 && !ocrEsgotado;
+
+  // Após o upload, consulta periodicamente até o OCR terminar.
+  // Não desiste aos 2 minutos: vai até 10 minutos e mostra o progresso.
   useEffect(() => {
-    const aguardandoOcr = pendentes.some((p) => !p.sugestao_ocr && !p.ocr_erro);
-    if (!aguardandoOcr || pollRef.current >= 24) return;
+    const aguardando = pendentes.filter((p) => !p.sugestao_ocr && !p.ocr_erro);
+    if (aguardando.length === 0) {
+      pollInicioRef.current = null;
+      return;
+    }
+    if (pollRef.current >= MAX_POLLS_OCR) return;
+    if (pollInicioRef.current == null) pollInicioRef.current = Date.now();
     const timer = setTimeout(async () => {
       pollRef.current += 1;
+      if (pollInicioRef.current != null) {
+        setOcrSegundos(Math.floor((Date.now() - pollInicioRef.current) / 1000));
+      }
+      if (pollRef.current >= MAX_POLLS_OCR) {
+        setOcrEsgotado(true);
+        toast.info("O OCR ainda está processando. Toque em Atualizar para ver o andamento.");
+        return;
+      }
       await recarregar();
     }, 5000);
     return () => clearTimeout(timer);
@@ -172,6 +198,9 @@ export default function RecibosSemana({
     try {
       const criados = await uploadRecibos(semanaId, files);
       pollRef.current = 0;
+      pollInicioRef.current = null;
+      setOcrSegundos(0);
+      setOcrEsgotado(false);
       toast.success(`${criados.length} recibo(s) enviado(s). Confira um por um abaixo.`);
       await recarregar();
     } catch (err: unknown) {
@@ -185,12 +214,18 @@ export default function RecibosSemana({
     }
   };
 
+  // Data padrão: hoje, limitada ao período da semana.
+  const dataPadraoSemana = () => {
+    const hoje = new Date().toISOString().slice(0, 10);
+    return hoje < dataInicio ? dataInicio : hoje > dataFim ? dataFim : hoje;
+  };
+
   const aplicarSugestaoNoFormulario = (sug: SugestaoOcr | null, limparAntes: boolean) => {
     const tipoSugerido = sug?.tipo === "Dízimo" || sug?.tipo === "Oferta" ? sug.tipo : "Dízimo";
     if (limparAntes) {
       setTipo(tipoSugerido);
       setValor(sug?.valor != null ? String(sug.valor) : "");
-      setDataRegistro(sug?.data || "");
+      setDataRegistro(sug?.data || dataPadraoSemana());
       setNumeroRecibo(sug?.numero_recibo || "");
       setMetodoPagamento("Espécie");
       setObservacao("");
@@ -225,6 +260,15 @@ export default function RecibosSemana({
     setImagemParUrl(null);
     // Pré-preenche com a sugestão do OCR (quando houver).
     aplicarSugestaoNoFormulario(parseSugestao(recibo.sugestao_ocr), true);
+    // Sem sugestão do OCR, repete o último lançamento (só pré-preenche;
+    // o tesoureiro continua conferindo antes de confirmar).
+    if (!parseSugestao(recibo.sugestao_ocr) && ultimoLancado) {
+      setTipo(ultimoLancado.tipo);
+      setValor(ultimoLancado.valor);
+      setDizimistaId(ultimoLancado.dizimistaId);
+      setDizimistaNome(ultimoLancado.dizimistaNome);
+      setMetodoPagamento(ultimoLancado.metodoPagamento);
+    }
     try {
       const [url, urlPar] = await Promise.all([
         getReciboImagemUrl(recibo.id),
@@ -272,6 +316,7 @@ export default function RecibosSemana({
         dizimista_nome: dizimistaId === "none" && dizimistaNome.trim() ? dizimistaNome.trim() : undefined,
       });
       toast.success("Contribuição lançada!");
+      setUltimoLancado({ dizimistaId, dizimistaNome, valor, tipo, metodoPagamento });
       const restantes = await recarregar();
       await onLancado();
       // Avança automaticamente para o próximo pendente.
@@ -427,6 +472,11 @@ export default function RecibosSemana({
             </Button>
           </div>
         )}
+        {ocrEmAndamento && (
+          <p className="text-xs text-amber-300">
+            Lendo recibos com o OCR… {pendentes.filter((p) => p.sugestao_ocr || p.ocr_erro).length} de {pendentes.length} prontos · {ocrSegundos}s decorridos. Pode continuar digitando enquanto isso.
+          </p>
+        )}
         {carregando ? (
           <p className="text-xs text-muted-foreground">Carregando...</p>
         ) : pendentes.length === 0 ? (
@@ -552,7 +602,17 @@ export default function RecibosSemana({
                   </div>
                 )}
               </div>
-              <form onSubmit={handleConfirmar} className="space-y-3">
+              <form
+                onSubmit={handleConfirmar}
+                onKeyDown={(e) => {
+                  // Enter em qualquer campo confirma (o Select já trata o próprio Enter).
+                  if (e.key === "Enter" && (e.target as HTMLElement).tagName !== "TEXTAREA") {
+                    e.preventDefault();
+                    (e.currentTarget as HTMLFormElement).requestSubmit();
+                  }
+                }}
+                className="space-y-3"
+              >
                 <div className="grid grid-cols-2 gap-3">
                   <div className="space-y-1">
                     <Label>Tipo *</Label>
@@ -569,7 +629,7 @@ export default function RecibosSemana({
                   </div>
                   <div className="space-y-1">
                     <Label>Valor (R$) *</Label>
-                    <Input type="number" step="0.01" min="0.01" value={valor} onChange={(e) => setValor(e.target.value)} required />
+                    <Input type="number" step="0.01" min="0.01" autoFocus value={valor} onChange={(e) => setValor(e.target.value)} required />
                   </div>
                 </div>
                 {sugAtual?.valor_extenso && (
