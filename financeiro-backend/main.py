@@ -27,6 +27,7 @@ import importador
 import planilha
 import recibos
 import evolution
+import escola
 from database import get_db, engine
 from migrations import apply_migrations
 
@@ -310,6 +311,7 @@ app.include_router(importador.router)
 app.include_router(planilha.router)
 app.include_router(recibos.router)
 app.include_router(evolution.router)
+app.include_router(escola.router)
 
 # --- Endpoints de Setup e Usuários ---
 @app.post("/usuarios/", response_model=schemas.Usuario)

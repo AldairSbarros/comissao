@@ -1,5 +1,5 @@
 import datetime
-from sqlalchemy import create_engine, Column, Integer, String, Float, ForeignKey, Date, DateTime, Boolean, Index # Importado Date e Boolean
+from sqlalchemy import create_engine, Column, Integer, String, Float, ForeignKey, Date, DateTime, Boolean, Index, Text # Importado Date e Boolean
 from sqlalchemy.orm import relationship, sessionmaker
 from database import Base
 
@@ -152,3 +152,111 @@ class Despesa(Base):
     periodicidade = Column(String, nullable=True)
     semana_id = Column(Integer, ForeignKey('semanas.id'))
     semana = relationship("Semana", back_populates="despesas")
+
+# --- Escola de Teologia (integracao com o Aletheia) ---
+# Tabelas novas e isoladas: nao alteram comissao/OCR/recibos. Os ids externos
+# sao os ids do Aletheia (guardados como texto para aceitar id numerico ou UUID).
+# Valores monetarios sao sempre inteiros em centavos.
+
+def _utcnow():
+    """Agora em UTC, sem tzinfo (o SQLite nao guarda fuso de forma confiavel)."""
+    return datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+
+
+class EscolaAluno(Base):
+    __tablename__ = 'escola_alunos'
+    id = Column(Integer, primary_key=True, index=True)
+    external_id = Column(String, unique=True, index=True, nullable=False)
+    nome = Column(String, nullable=False)
+    contato = Column(String, nullable=True)  # telefone/WhatsApp
+    email = Column(String, nullable=True, index=True)
+    status = Column(String, nullable=False, default='ativo')
+    criado_em = Column(DateTime, default=_utcnow, nullable=False)
+    atualizado_em = Column(DateTime, default=_utcnow, onupdate=_utcnow, nullable=False)
+    matriculas = relationship("EscolaMatricula", back_populates="aluno", cascade="all, delete-orphan")
+
+
+class EscolaMatricula(Base):
+    __tablename__ = 'escola_matriculas'
+    id = Column(Integer, primary_key=True, index=True)
+    external_id = Column(String, unique=True, index=True, nullable=False)
+    aluno_id = Column(Integer, ForeignKey('escola_alunos.id'), nullable=False, index=True)
+    curso = Column(String, nullable=True, index=True)
+    trilha = Column(String, nullable=True)
+    status = Column(String, nullable=False, default='ativa')
+    # Vinculo Stripe da Escola (assinatura mensal; inadimplencia bloqueia
+    # so o certificado no Aletheia, nunca o estudo do aluno).
+    stripe_customer_id = Column(String, nullable=True, index=True)
+    stripe_subscription_id = Column(String, nullable=True, index=True)
+    stripe_checkout_session_id = Column(String, nullable=True)
+    stripe_checkout_status = Column(String, nullable=True)
+    stripe_status = Column(String, nullable=True)
+    inicio = Column(Date, nullable=True)
+    fim = Column(Date, nullable=True)
+    criado_em = Column(DateTime, default=_utcnow, nullable=False)
+    atualizado_em = Column(DateTime, default=_utcnow, onupdate=_utcnow, nullable=False)
+    aluno = relationship("EscolaAluno", back_populates="matriculas")
+    cobrancas = relationship("EscolaCobranca", back_populates="matricula", cascade="all, delete-orphan")
+
+
+class EscolaCobranca(Base):
+    __tablename__ = 'escola_cobrancas'
+    id = Column(Integer, primary_key=True, index=True)
+    external_id = Column(String, unique=True, index=True, nullable=False)
+    matricula_id = Column(Integer, ForeignKey('escola_matriculas.id'), nullable=False, index=True)
+    descricao = Column(String, nullable=True)
+    valor_centavos = Column(Integer, nullable=False)
+    vencimento = Column(Date, nullable=True, index=True)
+    # pendente|paga|atrasada|cancelada|estornada
+    # ("atrasada" tambem e derivada na leitura: pendente com vencimento passado)
+    status = Column(String, nullable=False, default='pendente', index=True)
+    parcela_numero = Column(Integer, nullable=True)
+    parcela_total = Column(Integer, nullable=True)
+    atualizado_por_id = Column(Integer, ForeignKey('usuarios.id'), nullable=True)
+    criado_em = Column(DateTime, default=_utcnow, nullable=False)
+    atualizado_em = Column(DateTime, default=_utcnow, onupdate=_utcnow, nullable=False)
+    matricula = relationship("EscolaMatricula", back_populates="cobrancas")
+    pagamentos = relationship("EscolaPagamento", back_populates="cobranca", cascade="all, delete-orphan")
+    atualizado_por = relationship("Usuario")
+
+
+class EscolaPagamento(Base):
+    __tablename__ = 'escola_pagamentos'
+    id = Column(Integer, primary_key=True, index=True)
+    cobranca_id = Column(Integer, ForeignKey('escola_cobrancas.id'), nullable=False, index=True)
+    valor_centavos = Column(Integer, nullable=False)
+    pago_em = Column(DateTime, nullable=False, default=_utcnow)
+    forma = Column(String, nullable=True)  # pix, cartao, boleto, especie, manual, stripe...
+    comprovante_ref = Column(String, nullable=True)
+    stripe_invoice_id = Column(String, nullable=True, index=True)
+    stripe_payment_intent_id = Column(String, nullable=True)
+    stripe_charge_id = Column(String, nullable=True)
+    status = Column(String, nullable=False, default='registrado', index=True)  # registrado|estornado
+    # event_id do Aletheia quando o pagamento veio por evento (idempotencia extra)
+    external_event_id = Column(String, unique=True, nullable=True)
+    registrado_por_id = Column(Integer, ForeignKey('usuarios.id'), nullable=True)
+    estornado_em = Column(DateTime, nullable=True)
+    estornado_por_id = Column(Integer, ForeignKey('usuarios.id'), nullable=True)
+    # Webhook de volta para o Aletheia (pagamento/estorno registrado localmente).
+    # Falha aqui nunca desfaz o pagamento: fica registrado para reenvio manual.
+    webhook_status = Column(String, nullable=True)  # nao_configurado|pendente|enviado|erro
+    webhook_event_id = Column(String, nullable=True)
+    webhook_erro = Column(Text, nullable=True)
+    webhook_tentativas = Column(Integer, nullable=False, default=0)
+    webhook_enviado_em = Column(DateTime, nullable=True)
+    criado_em = Column(DateTime, default=_utcnow, nullable=False)
+    atualizado_em = Column(DateTime, default=_utcnow, onupdate=_utcnow, nullable=False)
+    cobranca = relationship("EscolaCobranca", back_populates="pagamentos")
+    registrado_por = relationship("Usuario", foreign_keys=[registrado_por_id])
+    estornado_por = relationship("Usuario", foreign_keys=[estornado_por_id])
+
+
+class EscolaEventoProcessado(Base):
+    """Eventos recebidos do Aletheia, para idempotencia por event_id."""
+    __tablename__ = 'escola_eventos_processados'
+    id = Column(Integer, primary_key=True, index=True)
+    event_id = Column(String, unique=True, index=True, nullable=False)
+    type = Column(String, nullable=False, index=True)
+    payload = Column(Text, nullable=False)  # JSON original do payload
+    status = Column(String, nullable=False, default='processado')
+    recebido_em = Column(DateTime, default=_utcnow, nullable=False)
