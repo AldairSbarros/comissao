@@ -396,3 +396,37 @@ def test_upsert_parcial_mantem_vinculos(client, db_session, setup_data, escola_e
     assert r.json()["aluno"]["external_id"] == "aluno-1"
     assert r.json()["valor_centavos"] == 4158
     assert r.json()["vencimento"] == _daqui(60)
+
+
+def test_stripe_campos_e_certificado_bloqueado(client, db_session, setup_data, escola_env):
+    """Stripe espelhado; inadimplencia bloqueia so o certificado."""
+    _seed_cobranca(client, vencimento=_daqui(-1))
+    r = _evento(client, "evt-mat-stripe", "matricula.upsert", {
+        "external_id": "mat-1", "aluno_id": "aluno-1", "curso": "Teologia",
+        "trilha": "Teologia", "status": "inadimplente",
+        "stripe_customer_id": "cus_test_1",
+        "stripe_subscription_id": "sub_test_1",
+        "stripe_checkout_session_id": "cs_test_1",
+        "stripe_checkout_status": "complete",
+        "stripe_status": "past_due",
+    })
+    assert r.status_code == 200, r.text
+    r = client.get("/escola/cobrancas/cob-1", headers=_tesoureiro(setup_data))
+    matricula = r.json()["matricula"]
+    assert matricula["stripe_subscription_id"] == "sub_test_1"
+    assert matricula["stripe_status"] == "past_due"
+    assert matricula["certificado_bloqueado_financeiro"] is True
+    assert matricula["saldo_atrasado_centavos"] == 4158
+
+    r = _evento(client, "evt-pag-stripe", "pagamento.registrado", {
+        "cobranca_id": "cob-1", "valor_centavos": 4158, "forma": "stripe",
+        "comprovante_ref": "in_test_1", "stripe_invoice_id": "in_test_1",
+        "stripe_payment_intent_id": "pi_test_1",
+        "stripe_charge_id": "ch_test_1",
+    })
+    assert r.status_code == 200, r.text
+    r = client.get("/escola/cobrancas/cob-1", headers=_tesoureiro(setup_data))
+    pagamento = r.json()["pagamentos"][0]
+    assert pagamento["forma"] == "stripe"
+    assert pagamento["stripe_invoice_id"] == "in_test_1"
+    assert pagamento["stripe_charge_id"] == "ch_test_1"

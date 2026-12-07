@@ -184,6 +184,13 @@ class EscolaMatricula(Base):
     curso = Column(String, nullable=True, index=True)
     trilha = Column(String, nullable=True)
     status = Column(String, nullable=False, default='ativa')
+    # Vinculo Stripe da Escola (assinatura mensal; inadimplencia bloqueia
+    # so o certificado no Aletheia, nunca o estudo do aluno).
+    stripe_customer_id = Column(String, nullable=True, index=True)
+    stripe_subscription_id = Column(String, nullable=True, index=True)
+    stripe_checkout_session_id = Column(String, nullable=True)
+    stripe_checkout_status = Column(String, nullable=True)
+    stripe_status = Column(String, nullable=True)
     inicio = Column(Date, nullable=True)
     fim = Column(Date, nullable=True)
     criado_em = Column(DateTime, default=_utcnow, nullable=False)
@@ -219,8 +226,11 @@ class EscolaPagamento(Base):
     cobranca_id = Column(Integer, ForeignKey('escola_cobrancas.id'), nullable=False, index=True)
     valor_centavos = Column(Integer, nullable=False)
     pago_em = Column(DateTime, nullable=False, default=_utcnow)
-    forma = Column(String, nullable=True)  # pix, cartao, boleto, especie, manual...
+    forma = Column(String, nullable=True)  # pix, cartao, boleto, especie, manual, stripe...
     comprovante_ref = Column(String, nullable=True)
+    stripe_invoice_id = Column(String, nullable=True, index=True)
+    stripe_payment_intent_id = Column(String, nullable=True)
+    stripe_charge_id = Column(String, nullable=True)
     status = Column(String, nullable=False, default='registrado', index=True)  # registrado|estornado
     # event_id do Aletheia quando o pagamento veio por evento (idempotencia extra)
     external_event_id = Column(String, unique=True, nullable=True)

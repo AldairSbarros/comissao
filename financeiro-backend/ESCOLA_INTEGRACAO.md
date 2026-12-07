@@ -1,8 +1,23 @@
 # Integração Financeiro ↔ Escola de Teologia do Aletheia
 
 O Aletheia é a fonte dos cadastros e das cobranças da Escola (curso livre;
-preços de referência: Teologia R$ 499 em 12x, idiomas R$ 49,99/mês — quem
-calcula e envia os valores é o Aletheia). O Financeiro guarda alunos,
+preços de referência: Teologia R$ 499 em 12 ciclos mensais Stripe —
+assinatura mensal, **não é parcelamento no cartão** — e idiomas
+R$ 49,99/mês; quem calcula e envia os valores é o Aletheia).
+
+**Regra financeira (Aldair, 2026-12-07):** atraso/inadimplência **não
+bloqueia o aluno** na Escola; bloqueia somente a emissão/download do
+certificado até a regularização. O Financeiro apenas espelha
+matrículas/cobrancas/pagamentos e expõe
+`certificado_bloqueado_financeiro`/`saldo_atrasado_centavos` na
+matrícula; quem aplica a regra é o Aletheia. Stripe é o provedor da
+Escola: pagamentos/estornos Stripe chegam como
+`pagamento.registrado`/`pagamento.estornado` com `forma: "stripe"` e
+campos `stripe_invoice_id`/`stripe_payment_intent_id`/
+`stripe_charge_id`; o vínculo da assinatura vem em `matricula.upsert`
+(`stripe_customer_id`, `stripe_subscription_id`,
+`stripe_checkout_session_id`, `stripe_checkout_status`,
+`stripe_status`). Nenhuma cobrança live é criada por este módulo. O Financeiro guarda alunos,
 matrículas, cobranças e pagamentos em tabelas próprias (`escola_*`), sem
 alterar comissão/OCR/recibos existentes. Valores são sempre **inteiros em
 centavos** (`valor_centavos`).
@@ -62,7 +77,10 @@ são mantidos.)
 
 ```json
 {"external_id": "mat-123", "aluno_id": "aluno-123", "curso": "Teologia",
- "trilha": "Teologia", "status": "ativa", "inicio": "2027-01-10", "fim": null}
+ "trilha": "Teologia", "status": "ativa", "inicio": "2027-01-10", "fim": null,
+ "stripe_customer_id": "cus_...", "stripe_subscription_id": "sub_...",
+ "stripe_checkout_session_id": "cs_...", "stripe_checkout_status": "complete",
+ "stripe_status": "active"}
 ```
 
 Se o aluno ainda não existir, ele é criado junto quando o payload trouxer
@@ -89,7 +107,9 @@ Fallback: `valor` em reais é aceito se `valor_centavos` não vier.
 
 ```json
 {"cobranca_id": "cob-123", "valor_centavos": 4158,
- "pago_em": "2027-02-09T14:30:00Z", "forma": "pix", "comprovante_ref": "ref-externa"}
+ "pago_em": "2027-02-09T14:30:00Z", "forma": "stripe",
+ "comprovante_ref": "in_...", "stripe_invoice_id": "in_...",
+ "stripe_payment_intent_id": "pi_...", "stripe_charge_id": "ch_..."}
 ```
 
 Cria o pagamento e marca a cobrança `paga` quando os pagamentos registrados

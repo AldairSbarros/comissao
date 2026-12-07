@@ -1,5 +1,13 @@
 """Integracao Financeiro <-> Escola de Teologia do Aletheia.
 
+Regra financeira (Aldair, 2026-12-07): atraso/inadimplencia NAO
+bloqueia o aluno na Escola; bloqueia somente o certificado ate a
+regularizacao. Stripe e o provedor da Escola em assinatura mensal
+(Teologia 12 ciclos = R$ 499; idiomas R$ 49,99/mes), sem parcelamento
+no cartao. Este modulo apenas espelha matriculas/cobrancas/pagamentos
+(inclusive campos stripe_*); quem aplica a regra do certificado e o
+Aletheia.
+
 Entrada (Aletheia -> Financeiro):
     POST /escola/integracao/eventos   header X-Escola-Secret
     body {"event_id": ..., "type": ..., "payload": {...}}
@@ -328,6 +336,12 @@ def _upsert_matricula(db: Session, payload: dict) -> models.EscolaMatricula:
         else:
             raise _erro(422, "Aluno da matrícula não encontrado; envie aluno.upsert antes ou inclua nome/contato do aluno no payload.")
 
+    stripe_campos = {
+        campo: _texto(_get(dados, campo) or _get(payload, campo), campo)
+        for campo in ("stripe_customer_id", "stripe_subscription_id",
+                      "stripe_checkout_session_id",
+                      "stripe_checkout_status", "stripe_status")
+    }
     curso = _texto(_get(dados, "curso", "curso_nome") or _get(payload, "curso"), "curso")
     trilha = _texto(_get(dados, "trilha", "trilha_nome") or _get(payload, "trilha"), "trilha")
     inicio = _data(_get(dados, "inicio", "data_inicio") or _get(payload, "inicio", "data_inicio"), "inicio")
@@ -338,6 +352,7 @@ def _upsert_matricula(db: Session, payload: dict) -> models.EscolaMatricula:
         matricula = models.EscolaMatricula(
             external_id=external_id, aluno_id=aluno.id, curso=curso, trilha=trilha,
             status=_status_texto(_get(dados, "status"), "ativa"), inicio=inicio, fim=fim,
+            **stripe_campos,
         )
         db.add(matricula)
     else:
@@ -352,6 +367,9 @@ def _upsert_matricula(db: Session, payload: dict) -> models.EscolaMatricula:
             matricula.fim = fim
         if _get(dados, "status") is not None:
             matricula.status = _status_texto(_get(dados, "status"), matricula.status)
+        for campo, valor in stripe_campos.items():
+            if valor is not None:
+                setattr(matricula, campo, valor)
         _tocar(matricula)
     db.flush()
     return matricula
@@ -492,6 +510,9 @@ def _evento_pagamento(db: Session, event_id: str, payload: dict) -> dict:
         pago_em=_datahora(_get(payload, "pago_em", "data_pagamento", "pagoEm"), "pago_em") or _agora(),
         forma=_texto(_get(payload, "forma", "metodo_pagamento", "metodo"), "forma", maximo=50) or "manual",
         comprovante_ref=_texto(_get(payload, "comprovante_ref", "comprovante"), "comprovante_ref"),
+        stripe_invoice_id=_texto(_get(payload, "stripe_invoice_id"), "stripe_invoice_id"),
+        stripe_payment_intent_id=_texto(_get(payload, "stripe_payment_intent_id"), "stripe_payment_intent_id"),
+        stripe_charge_id=_texto(_get(payload, "stripe_charge_id"), "stripe_charge_id"),
         status="registrado",
         external_event_id=event_id,
     )
@@ -527,6 +548,9 @@ def _evento_estorno(db: Session, event_id: str, payload: dict) -> dict:
             pago_em=_datahora(_get(payload, "pago_em"), "pago_em") or estornado_em,
             forma=_texto(_get(payload, "forma", "metodo_pagamento"), "forma", maximo=50) or "manual",
             comprovante_ref=_texto(_get(payload, "comprovante_ref"), "comprovante_ref"),
+            stripe_invoice_id=_texto(_get(payload, "stripe_invoice_id"), "stripe_invoice_id"),
+            stripe_payment_intent_id=_texto(_get(payload, "stripe_payment_intent_id"), "stripe_payment_intent_id"),
+            stripe_charge_id=_texto(_get(payload, "stripe_charge_id"), "stripe_charge_id"),
             status="estornado",
             external_event_id=event_id,
             estornado_em=estornado_em,
@@ -585,11 +609,28 @@ def _aluno_dict(aluno: models.EscolaAluno) -> dict:
 
 
 def _matricula_dict(matricula: models.EscolaMatricula) -> dict:
+    # Espelho da regra do Aletheia: pendencia financeira bloqueia so o
+    # certificado; o aluno continua estudando.
+    hoje = datetime.date.today()
+    atrasadas = [c for c in (matricula.cobrancas or [])
+                 if c.status in ("pendente", "atrasada")
+                 and c.vencimento and c.vencimento < hoje]
+    saldo_atrasado = sum(
+        max(c.valor_centavos - _total_registrado(c), 0) for c in atrasadas)
     return {
         "id": matricula.id, "external_id": matricula.external_id,
         "aluno_external_id": matricula.aluno.external_id if matricula.aluno else None,
         "curso": matricula.curso, "trilha": matricula.trilha, "status": matricula.status,
         "inicio": _iso(matricula.inicio), "fim": _iso(matricula.fim),
+        "stripe_customer_id": matricula.stripe_customer_id,
+        "stripe_subscription_id": matricula.stripe_subscription_id,
+        "stripe_checkout_session_id": matricula.stripe_checkout_session_id,
+        "stripe_checkout_status": matricula.stripe_checkout_status,
+        "stripe_status": matricula.stripe_status,
+        "certificado_bloqueado_financeiro": (
+            matricula.status == "inadimplente" or saldo_atrasado > 0),
+        "cobrancas_atrasadas": len(atrasadas),
+        "saldo_atrasado_centavos": saldo_atrasado,
         "criado_em": _iso(matricula.criado_em), "atualizado_em": _iso(matricula.atualizado_em),
     }
 
@@ -599,6 +640,9 @@ def _pagamento_dict(pagamento: models.EscolaPagamento) -> dict:
         "id": pagamento.id, "cobranca_id": pagamento.cobranca_id,
         "valor_centavos": pagamento.valor_centavos, "pago_em": _iso(pagamento.pago_em),
         "forma": pagamento.forma, "comprovante_ref": pagamento.comprovante_ref,
+        "stripe_invoice_id": pagamento.stripe_invoice_id,
+        "stripe_payment_intent_id": pagamento.stripe_payment_intent_id,
+        "stripe_charge_id": pagamento.stripe_charge_id,
         "status": pagamento.status, "external_event_id": pagamento.external_event_id,
         "registrado_por_id": pagamento.registrado_por_id,
         "estornado_em": _iso(pagamento.estornado_em), "estornado_por_id": pagamento.estornado_por_id,
