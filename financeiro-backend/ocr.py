@@ -8,15 +8,15 @@ O resultado e SEMPRE sugestao: nada e lancado sem confirmacao humana na tela
 de conferencia. Sem chave configurada, `ocr_disponivel()` retorna False e o
 fluxo funciona 100% manual (digitacao olhando a foto).
 
-Provedores (variavel OCR_PROVIDER, default: muse):
+Provedores (variavel OCR_PROVIDER, default: gemini):
+- gemini: Google AI Studio (generateContent).
+  ENV: GEMINI_API_KEY (obrigatoria), OCR_GEMINI_MODEL (default gemini-2.0-flash).
 - muse: Meta API, formato OpenAI-compatible (chat/completions + image_url).
   ENV: MODEL_API_KEY (obrigatoria), META_API_URL (default https://api.meta.ai/v1),
   OCR_MUSE_MODEL (default muse-spark-1.3).
-- gemini: Google AI Studio (generateContent).
-  ENV: GEMINI_API_KEY (obrigatoria), OCR_GEMINI_MODEL (default gemini-2.0-flash).
 - claude: Anthropic Messages API (OpenAI-compatible via proxy ou direto).
   ENV: CLAUDE_SS_API_KEY (obrigatoria), CLAUDE_SS_BASE_URL (obrigatorio),
-  OCR_CLAUDE_MODEL (default claude-opus-5).
+  OCR_CLAUDE_MODEL (default claude-sonnet-5).
 """
 import base64
 import json
@@ -30,7 +30,7 @@ import httpx
 logger = logging.getLogger(__name__)
 
 TIMEOUT_SEGUNDOS = 300
-MAX_NOMES_CONHECIDOS = 150
+MAX_NOMES_CONHECIDOS = 40
 _ROMANOS_CONGREGACAO = {
     "IX": "9",
     "XIII": "13",
@@ -39,8 +39,18 @@ _ROMANOS_CONGREGACAO = {
 }
 
 
+PROVEDORES_VALIDOS = ("gemini", "claude", "muse")
+
+
 def provedor() -> str:
-    return os.environ.get("OCR_PROVIDER", "gpt-6.1-sol").strip().lower()
+    """Provedor único de default: gemini. Valor inválido dá erro em vez de
+    cair silenciosamente no Muse (era o que 'gpt-6.1-sol' fazia)."""
+    p = os.environ.get("OCR_PROVIDER", "gemini").strip().lower()
+    if p not in PROVEDORES_VALIDOS:
+        raise ValueError(
+            f"OCR_PROVIDER inválido: {p!r}. Use um de: {', '.join(PROVEDORES_VALIDOS)}."
+        )
+    return p
 
 
 def ocr_disponivel() -> bool:

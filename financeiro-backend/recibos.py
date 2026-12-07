@@ -165,6 +165,21 @@ def _buscar_dizimista_aproximado(
     return melhor_diz
 
 
+def _nomes_candidatos(nome_lido: str | None, existentes: list, limite: int = 40) -> list[str]:
+    """Nomes mais parecidos com o nome lido, para a 2a passada do OCR.
+
+    Sem nome lido, devolve lista vazia (nao vale colar 40 nomes aleatorios).
+    """
+    if not nome_lido or not nome_lido.strip():
+        return []
+    chave = _normalizar_nome(nome_lido)
+    candidatos = sorted(
+        ((difflib.SequenceMatcher(None, chave, _normalizar_nome(d.nome)).ratio(), d.nome) for d in existentes),
+        reverse=True,
+    )
+    return [nome for _, nome in candidatos[:limite]]
+
+
 def _enriquecer_sugestao_com_dizimista(
     sugestao: dict,
     existentes: list[models.DizimistaOfertante],
@@ -262,6 +277,32 @@ def _mime_por_magic(conteudo: bytes) -> tuple[str, str] | None:
     if conteudo.startswith(b"RIFF") and conteudo[8:12] == b"WEBP":
         return (".webp", "image/webp")
     return None
+
+
+# Limites da cópia enviada ao modelo de visão (o original guardado não muda).
+OCR_LADO_MAXIMO_PX = 1500
+OCR_JPEG_QUALIDADE = 80
+
+
+def _compactar_para_ocr(imagem_bytes: bytes) -> tuple[bytes, str]:
+    """Devolve (bytes, mime) da imagem reduzida para o modelo de visão.
+
+    Reduz o lado maior para 1500 px e converte para JPEG qualidade 80.
+    Uma folha A4 a 150 DPI em PNG tem ~1-2 MB; em JPEG 1500 px fica
+    ~150-300 KB. Se a conversão falhar, devolve a imagem original.
+    """
+    try:
+        from PIL import Image
+
+        with Image.open(io.BytesIO(imagem_bytes)) as img:
+            img = img.convert("RGB")
+            img.thumbnail((OCR_LADO_MAXIMO_PX, OCR_LADO_MAXIMO_PX), Image.LANCZOS)
+            saida = io.BytesIO()
+            img.save(saida, format="JPEG", quality=OCR_JPEG_QUALIDADE, optimize=True)
+            return saida.getvalue(), "image/jpeg"
+    except Exception:
+        det = _mime_por_magic(imagem_bytes)
+        return imagem_bytes, det[1] if det else "image/png"
 
 
 def _salvar_arquivo(dados: bytes, ext: str, congregacao_id: int, semana_id: int) -> str:
@@ -395,15 +436,54 @@ def _aplicar_ocr_no_recibo(db: Session, rec: models.ReciboPendente) -> list[mode
     with open(caminho_antigo, "rb") as f:
         imagem = f.read()
 
-    det = _mime_por_magic(imagem)
-    mime = det[1] if det else "image/png"
+    # O original fica guardado para exibição e recorte; só a cópia
+    # compactada vai para o modelo de visão.
+    imagem_ocr, mime_ocr = _compactar_para_ocr(imagem)
     existentes = crud.get_dizimistas_ofertantes_by_congregacao(db, rec.congregacao_id, limit=10_000)
-    nomes_conhecidos = [d.nome for d in existentes]
 
+    # 1a passada: sem lista de nomes (prompt curto, mais rapida).
     if hasattr(ocr, "extrair_recibos"):
-        resultados = ocr.extrair_recibos(imagem, mime=mime, nomes_conhecidos=nomes_conhecidos)
+        resultados = ocr.extrair_recibos(imagem_ocr, mime=mime_ocr, nomes_conhecidos=None)
     else:
-        resultados = [ocr.extrair_recibo(imagem, mime=mime)]
+        resultados = [ocr.extrair_recibo(imagem_ocr, mime=mime_ocr)]
+
+    # 2a passada: só para os recibos cujo nome foi lido mas não casou
+    # com nenhum dizimista cadastrado (nome duvidoso) — aí sim com até
+    # 40 nomes parecidos para o modelo escolher a grafia certa.
+    # Nome vazio não gera candidatos (não há o que comparar); descrição
+    # de culto (Oferta) também não passa por aqui.
+    for sug in resultados:
+        nome_lido = sug.get("nome")
+        if not nome_lido or _parece_descricao_culto(nome_lido):
+            continue
+        if _buscar_dizimista_aproximado(nome_lido, existentes) is not None:
+            continue
+        nomes = _nomes_candidatos(nome_lido, existentes)
+        if not nomes:
+            continue
+        try:
+            if hasattr(ocr, "extrair_recibos"):
+                segunda = ocr.extrair_recibos(imagem_ocr, mime=mime_ocr, nomes_conhecidos=nomes)
+                # A 2a passada relê a folha inteira e devolve TODOS os recibos
+                # dela: é preciso casar o resultado com este recibo (por
+                # número, por box_2d ou pela posição na lista) — pegar
+                # sempre o [0] misturaria um recibo com o outro.
+                alvo = next(
+                    (c for c in segunda if c.get("numero_recibo") == sug.get("numero_recibo")),
+                    None,
+                )
+                if alvo is None and sug.get("box_2d"):
+                    alvo = next(
+                        (c for c in segunda if c.get("box_2d") == sug.get("box_2d")),
+                        None,
+                    )
+                if alvo is None:
+                    idx = resultados.index(sug)
+                    alvo = segunda[idx] if idx < len(segunda) else None
+                if alvo is not None and alvo.get("nome"):
+                    sug.update(alvo)
+        except Exception:
+            pass  # Mantém o resultado da 1a passada; o humano confere na tela.
 
     if not resultados:
         raise ValueError("Nenhum recibo identificado na imagem.")
@@ -509,7 +589,11 @@ async def upload_recibos_endpoint(
     arquivos = [(a.filename or "sem-nome", await a.read()) for a in files]
     criados = processar_arquivos_upload(db, db_semana, arquivos)
 
-    if ocr.ocr_disponivel():
+    try:
+        ocr_ok = ocr.ocr_disponivel()
+    except ValueError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    if ocr_ok:
         background_tasks.add_task(_processar_ocr_em_lote, [r.id for r in criados])
     return criados
 
@@ -621,7 +705,11 @@ def reprocessar_ocr_endpoint(
     _bloquear_dirigente(current_user)
     if rec.status != "pendente":
         raise HTTPException(status_code=400, detail="Só é possível rodar o OCR em recibos pendentes.")
-    if not ocr.ocr_disponivel():
+    try:
+        ocr_ok = ocr.ocr_disponivel()
+    except ValueError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    if not ocr_ok:
         raise HTTPException(status_code=400, detail="OCR indisponível: configure a chave do provedor (MODEL_API_KEY ou GEMINI_API_KEY).")
     alvo = rec
     try:
