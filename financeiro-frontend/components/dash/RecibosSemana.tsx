@@ -2,13 +2,14 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { AlertTriangle, Camera, CheckCheck, CheckCircle2, Loader2, RefreshCw, ScanText, Trash2, Upload } from "lucide-react";
+import { AlertTriangle, Camera, CheckCheck, CheckCircle2, Crop, Loader2, RefreshCw, ScanText, Trash2, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { ImageCropModal } from "@/components/dash/ImageCropModal";
 import {
   confirmarRecibo,
   confirmarRecibosConferidos,
@@ -105,6 +106,7 @@ export default function RecibosSemana({
   const [imagemParUrl, setImagemParUrl] = useState<string | null>(null);
   const [carregandoImagem, setCarregandoImagem] = useState(false);
   const [confirmando, setConfirmando] = useState(false);
+  const [abrindoRecorte, setAbrindoRecorte] = useState(false);
   const [confirmandoConferidos, setConfirmandoConferidos] = useState(false);
   const [rodandoOcr, setRodandoOcr] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -378,6 +380,30 @@ export default function RecibosSemana({
     }
   };
 
+  const handleAplicarRecorte = async (croppedUrl: string) => {
+    if (!selecionado) return;
+    try {
+      setRodandoOcr(true);
+      const response = await fetch(croppedUrl);
+      const blob = await response.blob();
+      const base64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onloadend = () => resolve((reader.result as string).split(",")[1]);
+        reader.onerror = reject;
+        reader.readAsDataURL(blob);
+      });
+      await reprocessarOcr(selecionado.id, base64);
+      const atualizado = pendentes.find((p) => p.id === selecionado.id);
+      setSelecionado(atualizado || null);
+      toast.success("OCR reprocessado com a área recortada.");
+    } catch (err: any) {
+      toast.error(`Erro ao reprocessar OCR: ${err?.message || String(err)}`);
+    } finally {
+      setRodandoOcr(false);
+      setAbrindoRecorte(false);
+    }
+  };
+
   const handleConfirmarConferidos = async () => {
     setConfirmandoConferidos(true);
     try {
@@ -548,7 +574,7 @@ export default function RecibosSemana({
         )}
 
         <Dialog open={!!selecionado} onOpenChange={(open) => { if (!open) fecharConferencia(); }}>
-          <DialogContent className="max-w-4xl max-h-[90vh] overflow-y-auto">
+          <DialogContent className="max-w-7xl max-h-[90vh] overflow-y-auto">
             <DialogHeader>
               <DialogTitle>
                 Conferir recibo #{selecionado?.id}
@@ -720,14 +746,25 @@ export default function RecibosSemana({
                     {confirmando ? <Loader2 className="h-4 w-4 animate-spin mr-1" /> : <CheckCircle2 className="h-4 w-4 mr-1" />}
                     Confirmar e lançar
                   </Button>
-                  <Button type="button" variant="outline" size="icon" title="Rodar OCR novamente" onClick={handleRodarOcr} disabled={rodandoOcr || mesFechado}>
-                    {rodandoOcr ? <Loader2 className="h-4 w-4 animate-spin" /> : <ScanText className="h-4 w-4" />}
+                 <Button type="button" variant="outline" size="icon" title="Rodar OCR novamente" onClick={handleRodarOcr} disabled={rodandoOcr || mesFechado}>
+                   {rodandoOcr ? <Loader2 className="h-4 w-4 animate-spin" /> : <ScanText className="h-4 w-4" />}
+                 </Button>
+                  <Button type="button" variant="outline" size="icon" title="Recortar imagem para OCR" onClick={() => setAbrindoRecorte(true)} disabled={mesFechado || !imagemUrl}>
+                    <Crop className="h-4 w-4" />
                   </Button>
-                  <Button type="button" variant="ghost" size="icon" title="Descartar recibo" onClick={handleExcluir} disabled={mesFechado}>
+                 <Button type="button" variant="ghost" size="icon" title="Descartar recibo" onClick={handleExcluir} disabled={mesFechado}>
                     <Trash2 className="h-4 w-4 text-red-500" />
                   </Button>
                 </div>
-                {mesFechado && <p className="text-xs text-red-400">Mês fechado: conferência somente leitura.</p>}
+                {abrindoRecorte && imagemUrl && (
+          <ImageCropModal
+            open={abrindoRecorte}
+            imageUrl={imagemUrl}
+            onClose={() => setAbrindoRecorte(false)}
+            onCrop={handleAplicarRecorte}
+          />
+        )}
+        {mesFechado && <p className="text-xs text-red-400">Mês fechado: conferência somente leitura.</p>}
               </form>
             </div>
           </DialogContent>

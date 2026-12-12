@@ -17,8 +17,9 @@ import os
 import re
 import unicodedata
 import uuid
+from pydantic import BaseModel
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, File, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse, Response
 from fastapi.security import OAuth2PasswordBearer
 from jose import JWTError, jwt
@@ -806,6 +807,7 @@ def reprocessar_ocr_endpoint(
     recibo_id: int,
     db: Session = Depends(get_db),
     current_user: models.Usuario = Depends(get_current_user),
+    imagem_base64: str | None = Body(default=None, embed=True),
 ):
     rec = db.query(models.ReciboPendente).filter(models.ReciboPendente.id == recibo_id).first()
     if not rec:
@@ -822,9 +824,51 @@ def reprocessar_ocr_endpoint(
         raise HTTPException(status_code=400, detail="OCR indisponível: configure a chave do provedor (MODEL_API_KEY ou GEMINI_API_KEY).")
     alvo = rec
     try:
-        finais = _aplicar_ocr_no_recibo(db, rec)
-        if finais:
-            alvo = finais[0]
+        if imagem_base64:
+            # Usa a imagem recortada enviada pelo usuario (base64 sem data URI).
+            import base64 as _b64
+            imagem_bytes = _b64.b64decode(imagem_base64)
+            det = _mime_por_magic(imagem_bytes)
+            mime = det[1] if det else "image/png"
+            existentes = crud.get_dizimistas_ofertantes_by_congregacao(db, rec.congregacao_id, limit=10_000)
+            nomes_conhecidos = [d.nome for d in existentes]
+            if hasattr(ocr, "extrair_recibos"):
+                resultados = ocr.extrair_recibos(imagem_bytes, mime=mime, nomes_conhecidos=nomes_conhecidos)
+            else:
+                resultados = [ocr.extrair_recibo(imagem_bytes, mime=mime, nomes_conhecidos=nomes_conhecidos)]
+            sugestoes = []
+            for r in resultados:
+                sug_json = json.dumps(_enriquecer_sugestao_com_dizimista(r, existentes), ensure_ascii=False)
+                sugestoes.append(sug_json)
+            # Recorta a imagem para salvar no lugar do arquivo original (opcional: pode nao salvar).
+            try:
+                from PIL import Image
+                img = Image.open(io.BytesIO(imagem_bytes))
+                out = io.BytesIO()
+                img.save(out, format="PNG")
+                rel_novo = _salvar_arquivo(out.getvalue(), ".png", rec.congregacao_id, rec.semana_id)
+                rec.arquivo = rel_novo
+            except Exception:
+                pass  # Se falhar ao salvar, mantem o original e so aplica a sugestao.
+            rec.sugestao_ocr = sugestoes[0] if len(sugestoes) == 1 else json.dumps({
+                "status_conferencia": "divergente",
+                "motivo": f"Múltiplos recibos ({len(sugestoes)}) na imagem recortada",
+                "sugestoes_via_unica": sugestoes,
+            }, ensure_ascii=False)
+            rec.ocr_erro = None
+            processados = [rec]
+            db.flush()
+            finais = []
+            for item in processados:
+                if item in db.deleted:
+                    continue
+                finais.append(_parear_recibo_na_semana(db, item))
+            if finais:
+                alvo = finais[0]
+        else:
+            finais = _aplicar_ocr_no_recibo(db, rec)
+            if finais:
+                alvo = finais[0]
     except ValueError as exc:
         rec.ocr_erro = str(exc)[:300]
     db.commit()

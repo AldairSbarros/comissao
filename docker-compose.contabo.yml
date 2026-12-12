@@ -1,0 +1,15 @@
+services:
+  backend:
+    image: financeiro-backend:latest
+    ports: !override
+      - "127.0.0.1:8001:8000"
+  frontend:
+    image: financeiro-frontend:latest
+    ports: !override
+      - "127.0.0.1:3004:3000"
+  ollama:
+    cpus: "6.0"
+networks:
+  financeiro_network:
+    external: true
+    name: financeiro_financeiro_network

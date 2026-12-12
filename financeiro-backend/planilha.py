@@ -198,6 +198,69 @@ def _montar_aba_dizimistas(o, wb, mes: models.Mes, congregacao: models.Congregac
     return ws
 
 
+def _montar_aba_consolidada(o, wb, db_mes: models.Mes):
+    """Aba consolidada: todos os contribuintes do mês, agrupados por congregação."""
+    ws = wb.create_sheet("Consolidado Contribuintes")
+    linha = _escrever_cabecalho(o, ws, f"Consolidado de Contribuintes — {db_mes.nome}", [
+        ("Congregação:", db_mes.congregacao.nome),
+        ("Gerado em:", datetime.now().strftime("%d/%m/%Y %H:%M")),
+    ])
+
+    # Cabeçalhos
+    cabecalhos = ["Congregação", "Contribuinte", "Data", "Nº Recibo", "Tipo", "Valor (R$)", "Semana"]
+    larguras = [18, 40, 12, 12, 22, 14, 10]
+    for col, (texto, larg) in enumerate(zip(cabecalhos, larguras), start=1):
+        cel = ws.cell(row=linha, column=col, value=texto)
+        cel.font = o["CABECALHO_FONT"]
+        cel.fill = o["CABECALHO_FILL"]
+        cel.alignment = o["Alignment"](horizontal="center")
+        ws.column_dimensions[o["openpyxl"].utils.get_column_letter(col)].width = larg
+    linha += 1
+
+    # Coletar todas as rendas do mês, agrupadas por congregação e contribuinte
+    rendas_por_congregacao = {}
+    total_geral = 0.0
+    for semana in sorted(db_mes.semanas, key=lambda s: s.numero):
+        for renda in semana.rendas:
+            nome = renda.dizimista_ofertante.nome if renda.dizimista_ofertante else "Anônimo"
+            congregacao_nome = db_mes.congregacao.nome
+            key = (congregacao_nome, nome)
+            if key not in rendas_por_congregacao:
+                rendas_por_congregacao[key] = []
+            rendas_por_congregacao[key].append({
+                "renda": renda,
+                "semana_numero": semana.numero,
+            })
+            total_geral += renda.valor
+
+    # Ordenar por congregação e depois por contribuinte
+    for (cong, nome), itens in sorted(rendas_por_congregacao.items()):
+        for item in sorted(itens, key=lambda x: (x["renda"].data_registro, x["semana_numero"])):
+            r = item["renda"]
+            ws.cell(row=linha, column=1, value=cong)
+            ws.cell(row=linha, column=2, value=nome)
+            ws.cell(row=linha, column=3, value=r.data_registro).number_format = "DD/MM/YYYY"
+            ws.cell(row=linha, column=4, value=r.numero_recibo or "-")
+            ws.cell(row=linha, column=5, value=r.tipo)
+            ws.cell(row=linha, column=6, value=r.valor).number_format = FORMATO_MOEDA
+            ws.cell(row=linha, column=7, value=f"Semana {item['semana_numero']}")
+            linha += 1
+
+    if not rendas_por_congregacao:
+        ws.cell(row=linha, column=1, value="Sem lançamentos no mês").font = o["Font"](italic=True)
+        linha += 1
+
+    # Total geral
+    linha += 1
+    ws.cell(row=linha, column=5, value="TOTAL GERAL").font = o["TOTAL_FONT"]
+    ws.cell(row=linha, column=6, value=round(total_geral, 2)).number_format = FORMATO_MOEDA
+    ws.cell(row=linha, column=6).font = o["TOTAL_FONT"]
+    for col in (5, 6):
+        ws.cell(row=linha, column=col).fill = o["TOTAL_FILL"]
+
+    return ws
+
+
 def _resposta_xlsx(wb, nome_arquivo: str) -> Response:
     buf = io.BytesIO()
     wb.save(buf)
@@ -288,6 +351,9 @@ def planilha_mensal_endpoint(
     _montar_aba_dizimistas(o, wb, db_mes, db_mes.congregacao)
     for semana in semanas:
         _montar_aba_semana(o, wb, semana, db_mes, db_mes.congregacao)
+
+    # Aba consolidada por contribuinte
+    _montar_aba_consolidada(o, wb, db_mes)
 
     nome = db_mes.nome.replace("/", "-").replace(" ", "_")
     return _resposta_xlsx(wb, f"planilha_mes_{nome}.xlsx")

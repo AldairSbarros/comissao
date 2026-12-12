@@ -207,7 +207,7 @@ def test_claude_sem_chave_indisponivel(monkeypatch):
 def test_claude_extracao_ok(monkeypatch):
     monkeypatch.setenv("OCR_PROVIDER", "claude")
     monkeypatch.setenv("CLAUDE_SS_API_KEY", "chave-fake")
-    monkeypatch.setenv("CLAUDE_SS_BASE_URL", "https://claude-ss.ia.br")
+    monkeypatch.setenv("CLAUDE_SS_BASE_URL", "https://claude-ss.ia.br/v1")
     chamadas = {}
 
     def fake_post(url, headers=None, json=None, params=None, timeout=None):
@@ -235,7 +235,7 @@ def test_claude_extracao_ok(monkeypatch):
 def test_claude_tolera_cerca_markdown_e_valor_br(monkeypatch):
     monkeypatch.setenv("OCR_PROVIDER", "claude")
     monkeypatch.setenv("CLAUDE_SS_API_KEY", "chave-fake")
-    monkeypatch.setenv("CLAUDE_SS_BASE_URL", "https://claude-ss.ia.br")
+    monkeypatch.setenv("CLAUDE_SS_BASE_URL", "https://claude-ss.ia.br/v1")
 
     def fake_post(url, headers=None, json=None, params=None, timeout=None):
         return _RespostaFake(200, _envelope_claude(
@@ -249,7 +249,7 @@ def test_claude_tolera_cerca_markdown_e_valor_br(monkeypatch):
 def test_claude_http_erro_vira_value_error(monkeypatch):
     monkeypatch.setenv("OCR_PROVIDER", "claude")
     monkeypatch.setenv("CLAUDE_SS_API_KEY", "chave-fake")
-    monkeypatch.setenv("CLAUDE_SS_BASE_URL", "https://claude-ss.ia.br")
+    monkeypatch.setenv("CLAUDE_SS_BASE_URL", "https://claude-ss.ia.br/v1")
 
     def fake_post(url, headers=None, json=None, params=None, timeout=None):
         return _RespostaFake(401, {}, texto="unauthorized")
@@ -262,7 +262,7 @@ def test_claude_http_erro_vira_value_error(monkeypatch):
 def test_claude_extrair_recibos_multiplos(monkeypatch):
     monkeypatch.setenv("OCR_PROVIDER", "claude")
     monkeypatch.setenv("CLAUDE_SS_API_KEY", "chave-fake")
-    monkeypatch.setenv("CLAUDE_SS_BASE_URL", "https://claude-ss.ia.br")
+    monkeypatch.setenv("CLAUDE_SS_BASE_URL", "https://claude-ss.ia.br/v1")
 
     def fake_post(url, headers=None, json=None, params=None, timeout=None):
         return _RespostaFake(200, _envelope_claude(
