@@ -146,6 +146,15 @@ export default function GestaoMes({ congregacaoId }: { congregacaoId?: number })
     }
   };
 
+  const handleDownloadPlanilhaConsolidada = async (mesId: number, nomeMes: string) => {
+    try {
+      const url = await getPlanilhaMesUrl(mesId);
+      baixarXlsx(url, `consolidado_${nomeMes.replace('/', '-')}.xlsx`);
+    } catch (err) {
+      toast.error("Erro ao gerar planilha consolidada.");
+    }
+  };
+
   const handleNovaSemana = async (mesId: number, numeroNovaSemana: number) => {
     // Para simplificar, assumindo que datas podem ser nulas ou inseridas via um prompt/modal
     // Em um sistema real, você teria um modal para as datas da semana

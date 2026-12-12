@@ -184,8 +184,8 @@ export const getPainelEntregas = async (mes: string, prazoDia = 10): Promise<{ m
 export const excluirRecibo = async (reciboId: number): Promise<void> => {
     await api.delete(`/recibos/${reciboId}`);
 }
-export const reprocessarOcr = async (reciboId: number): Promise<ReciboPendente> => {
-    const response = await api.post(`/recibos/${reciboId}/ocr/reprocessar`);
+export const reprocessarOcr = async (reciboId: number, imagemBase64?: string): Promise<ReciboPendente> => {
+    const response = await api.post(`/recibos/${reciboId}/ocr/reprocessar`, imagemBase64 ? { imagem_base64: imagemBase64 } : {});
     return response.data;
 }
 // --- Evolution (WhatsApp) ---
