@@ -358,12 +358,69 @@ def _chamar_local(
         raise ValueError(f"Resposta inesperada do OCR local: {resp.text[:300]}") from exc
 
 
-def _extrair_local(imagem_bytes, mime, ano, nomes_conhecidos=None):
-    texto, raw = _chamar_local(imagem_bytes, mime, ano, nomes_conhecidos=nomes_conhecidos, multiplos=False)
+# Prompt nativo do GLM-OCR. Prompt em portugues pedindo campos levou
+# ~32-65 s/recibo e eco do molde no teste de 2026-12-12; o gatilho
+# "Text Recognition:" transcreve em ~4-12 s/recibo em CPU.
+_PROMPT_TRANSCRICAO = "Text Recognition:"
+
+
+def _transcrever_local(imagem_bytes: bytes) -> str:
+    """GLM-OCR local como motor de transcricao de UM recibo recortado.
+
+    Extrair JSON da folha inteira reprovou no teste real de 2026-12-12
+    (1 recibo por folha, eco do prompt); recortado e em pe, ele
+    transcreve bem e quem extrai os campos e o parser deterministico.
+    """
+    base = os.environ.get("OCR_LOCAL_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
+    modelo = os.environ.get("OCR_LOCAL_MODEL", "glm-ocr")
+    timeout = int(os.environ.get("OCR_LOCAL_TIMEOUT_SEGUNDOS", "600"))
+    payload = {
+        "model": modelo,
+        "stream": False,
+        "options": {"temperature": 0, "num_ctx": 4096, "num_predict": 260},
+        "messages": [{
+            "role": "user",
+            "content": _PROMPT_TRANSCRICAO,
+            "images": [base64.b64encode(imagem_bytes).decode("ascii")],
+        }],
+    }
     try:
-        return _normalizar(_extrair_lista_json(texto)[0])
-    except ValueError as exc:
-        raise ValueError(f"Resposta inesperada do OCR local: {raw[:300]}") from exc
+        resp = httpx.post(f"{base}/api/chat", json=payload, timeout=timeout)
+    except httpx.HTTPError as exc:
+        raise ValueError(
+            f"OCR local indisponivel ({base}): {exc}. "
+            "Confira se o servico Ollama esta rodando na VPS."
+        ) from exc
+    if resp.status_code != 200:
+        raise ValueError(f"OCR local recusado (HTTP {resp.status_code}): {resp.text[:300]}")
+    try:
+        return resp.json()["message"]["content"]
+    except (KeyError, ValueError) as exc:
+        raise ValueError(f"Resposta inesperada do OCR local: {resp.text[:300]}") from exc
+
+
+def _extrair_local_recortes(imagem_bytes, ano) -> list[dict]:
+    """Recorta cada recibo da folha, gira em pe, transcreve e parseia."""
+    from parser_recibo import parse_transcricao
+    from recorte_recibos import detectar_recibos
+
+    resultados = []
+    for recorte in detectar_recibos(imagem_bytes):
+        texto = _transcrever_local(recorte["imagem_png"])
+        dados = parse_transcricao(texto, ano)
+        dados["box_2d"] = recorte["box_2d"]
+        dados["rotacao_graus"] = recorte["rotacao_graus"]
+        resultados.append(_normalizar(dados) | {
+            "transcricao_bruta": texto,
+            "divergencia_valor": dados["divergencia_valor"],
+        })
+    if not resultados:
+        raise ValueError("Nenhum recibo identificado na imagem.")
+    return resultados
+
+
+def _extrair_local(imagem_bytes, mime, ano, nomes_conhecidos=None):
+    return _extrair_local_recortes(imagem_bytes, ano)[0]
 
 
 def _chamar_muse(
@@ -649,7 +706,10 @@ def extrair_recibos(
     ano = _ano_padrao(ano)
     p = provedor()
     if p == "local":
-        texto, raw = _chamar_local(imagem_bytes, mime, ano, nomes_conhecidos=nomes_conhecidos, multiplos=True)
+        # Local: recorte + transcricao + parser (nada sai da VPS).
+        # nomes_conhecidos nao vai ao modelo: o dicionario da congregacao
+        # vira sugestao na tela de conferencia, sem trocar o nome lido.
+        return _extrair_local_recortes(imagem_bytes, ano)
     elif p == "gemini":
         texto, raw = _chamar_gemini(imagem_bytes, mime, ano, nomes_conhecidos=nomes_conhecidos, multiplos=True)
     elif p == "claude":

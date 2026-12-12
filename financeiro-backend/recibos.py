@@ -215,61 +215,40 @@ def _recortar_e_girar_imagem(
     box_2d: list | None = None,
     rotacao_graus: int | None = None,
 ) -> bytes:
-    """Recorta um recibo na folha (box_2d [ymin, xmin, ymax, xmax] 0..1000) e gira em 90/180/270."""
+    """Recorta um recibo na folha (box_2d [ymin, xmin, ymax, xmax] 0..1000)
+    e gira rotacao_graus no sentido horario para deixar em pe."""
     precisa_rotacao = rotacao_graus in (90, 180, 270)
-    precisa_crop = False
-    coords: tuple[float, float, float, float] | None = None
+    coords = None
     if isinstance(box_2d, (list, tuple)) and len(box_2d) == 4:
         try:
             ymin, xmin, ymax, xmax = (float(c) for c in box_2d)
             if 0 <= ymin < ymax <= 1000 and 0 <= xmin < xmax <= 1000:
-                area = ((ymax - ymin) / 1000.0) * ((xmax - xmin) / 1000.0)
-                if area <= 0.95:
-                    precisa_crop = True
+                if ((ymax - ymin) / 1000.0) * ((xmax - xmin) / 1000.0) <= 0.98:
                     coords = (ymin, xmin, ymax, xmax)
         except (TypeError, ValueError):
             pass
-
-    if not precisa_crop and not precisa_rotacao:
+    if coords is None and not precisa_rotacao:
         return imagem_bytes
-
     try:
-        import fitz
-    except ImportError:
-        return imagem_bytes
-
-    det = _mime_por_magic(imagem_bytes)
-    filetype = det[0].lstrip(".") if det else None
-    try:
-        doc = fitz.open(stream=imagem_bytes, filetype=filetype)
-    except Exception:
-        return imagem_bytes
-
-    pdf = None
-    try:
-        pdf = fitz.open("pdf", doc.convert_to_pdf())
-        pagina = pdf[0]
-        rect = pagina.rect
-        if precisa_crop and coords is not None:
+        from PIL import Image, ImageOps
+        with Image.open(io.BytesIO(imagem_bytes)) as aberta:
+            img = ImageOps.exif_transpose(aberta).convert("RGB")
+        largura, altura = img.size
+        if coords is not None:
             ymin, xmin, ymax, xmax = coords
-            pagina.set_cropbox(
-                fitz.Rect(
-                    rect.x0 + (xmin / 1000.0) * rect.width,
-                    rect.y0 + (ymin / 1000.0) * rect.height,
-                    rect.x0 + (xmax / 1000.0) * rect.width,
-                    rect.y0 + (ymax / 1000.0) * rect.height,
-                )
-            )
-        if precisa_rotacao and rotacao_graus is not None:
-            pagina.set_rotation(int(rotacao_graus))
-        return pagina.get_pixmap(dpi=DPI_RENDER_PDF).tobytes("png")
+            img = img.crop((int(xmin / 1000 * largura), int(ymin / 1000 * altura),
+                            int(xmax / 1000 * largura), int(ymax / 1000 * altura)))
+        if rotacao_graus == 90:
+            img = img.transpose(Image.ROTATE_270)
+        elif rotacao_graus == 180:
+            img = img.transpose(Image.ROTATE_180)
+        elif rotacao_graus == 270:
+            img = img.transpose(Image.ROTATE_90)
+        saida = io.BytesIO()
+        img.save(saida, format="PNG")
+        return saida.getvalue()
     except Exception:
         return imagem_bytes
-    finally:
-        if pdf is not None:
-            pdf.close()
-        doc.close()
-
 
 def _caminho_absoluto(rel: str) -> str:
     """Resolve o caminho relativo e garante que ele esta dentro de BASE_DIR."""
@@ -517,6 +496,8 @@ def _aplicar_ocr_no_recibo(db: Session, rec: models.ReciboPendente) -> list[mode
     # Nome vazio não gera candidatos (não há o que comparar); descrição
     # de culto (Oferta) também não passa por aqui.
     for sug in resultados:
+        if ocr.provedor() == "local":
+            break  # local: sem reler a folha; dicionario sugere na tela
         nome_lido = sug.get("nome")
         if not nome_lido or _parece_descricao_culto(nome_lido):
             continue

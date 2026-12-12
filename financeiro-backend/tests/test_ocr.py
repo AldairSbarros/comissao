@@ -293,6 +293,9 @@ def test_provedor_padrao_e_local(monkeypatch):
 
 
 def test_local_extracao_ok_sem_chave_externa(monkeypatch):
+    """Local = recorte + transcricao GLM-OCR + parser, sem LLM externo."""
+    import io
+    from PIL import Image
     monkeypatch.delenv("OCR_PROVIDER", raising=False)
     chamadas = {}
 
@@ -300,17 +303,27 @@ def test_local_extracao_ok_sem_chave_externa(monkeypatch):
         chamadas["url"] = url
         chamadas["json"] = json
         corpo = {"message": {"content": (
-            '{"recibos": [{"data": "2026-11-01", "numero_recibo": "311799", '
-            '"nome": "Davi Souza", "valor": 500.0, "tipo": "Dízimo", '
-            '"congregacao_numero": "9", "casa_oracao_numero": "251", '
-            '"area_numero": "179", "rotacao_graus": 90, '
-            '"box_2d": [500, 0, 1000, 500]}]}'
+            "Congregacao: Amazonino Mendes 09\n"
+            "Casa de Oracao n 251\n"
+            "Area: 179 Manaus /AM\n"
+            "RECIBO DE RECEITA\n311799\n"
+            "Valor da Contribuicao\nR$ 500,00\n"
+            "[X] Dizimo [ ] Oferta\n"
+            "Contribuinte:\nDavi Souza\n"
+            "importancia Supra de:(quinhentos reais)\n"
+            "Manaus/AM, 01 de novembro de 2026"
         )}}
         return _RespostaFake(200, corpo)
 
     monkeypatch.setattr(ocr.httpx, "post", fake_post)
-    resultado = ocr.extrair_recibos(b"bytes-da-folha")
+    folha = io.BytesIO()
+    Image.new("RGB", (800, 600), "white").save(folha, format="PNG")
+    resultado = ocr.extrair_recibos(folha.getvalue())
     assert resultado[0]["numero_recibo"] == "311799"
+    assert resultado[0]["nome"] == "Davi Souza"
+    assert resultado[0]["valor"] == 500.0
+    assert resultado[0]["data"] == "2026-11-01"
+    assert resultado[0]["congregacao_numero"] == "9"
     assert resultado[0]["casa_oracao_numero"] == "251"
     assert resultado[0]["area_numero"] == "179"
     # Endpoint local (Ollama), nunca um servidor externo.
@@ -318,3 +331,4 @@ def test_local_extracao_ok_sem_chave_externa(monkeypatch):
     assert "googleapis" not in chamadas["url"] and "meta.ai" not in chamadas["url"]
     assert chamadas["json"]["model"] == "glm-ocr"
     assert chamadas["json"]["messages"][0]["images"]
+    assert chamadas["json"]["messages"][0]["content"] == "Text Recognition:"
