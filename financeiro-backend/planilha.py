@@ -167,6 +167,37 @@ def _montar_aba_semana(o, wb, semana: models.Semana, mes: models.Mes, congregaca
     return ws
 
 
+def _montar_aba_dizimistas(o, wb, mes: models.Mes, congregacao: models.Congregacao):
+    """Aba no formato da planilha manual do tesoureiro:
+    Ordem | DATA | Nº RECIBO | CONTRIBUINTE | VALOR, uma aba por mes."""
+    numero = getattr(congregacao, "numero_co", None) or congregacao.nome
+    titulo_aba = f"Cong {numero} - {mes.nome}"[:31]
+    ws = wb.create_sheet(titulo_aba)
+    cabecalhos = ["Ordem", "DATA", "Nº RECIBO", "CONTRIBUINTE", "VALOR"]
+    larguras = [8, 12, 12, 42, 14]
+    for col, (texto, larg) in enumerate(zip(cabecalhos, larguras), start=1):
+        cel = ws.cell(row=1, column=col, value=texto)
+        cel.font = o["CABECALHO_FONT"]; cel.fill = o["CABECALHO_FILL"]
+        cel.alignment = o["Alignment"](horizontal="center")
+        ws.column_dimensions[o["openpyxl"].utils.get_column_letter(col)].width = larg
+    rendas = [r for semana in mes.semanas for r in semana.rendas]
+    rendas.sort(key=lambda r: (r.data_registro, r.numero_recibo or "", r.id))
+    total = 0.0
+    for i, renda in enumerate(rendas, start=1):
+        nome = renda.dizimista_ofertante.nome if renda.dizimista_ofertante else (renda.observacao or "Anônimo")
+        ws.cell(row=i + 1, column=1, value=i)
+        ws.cell(row=i + 1, column=2, value=renda.data_registro).number_format = "DD/MM/YYYY"
+        ws.cell(row=i + 1, column=3, value=renda.numero_recibo or "-")
+        ws.cell(row=i + 1, column=4, value=nome)
+        ws.cell(row=i + 1, column=5, value=renda.valor).number_format = FORMATO_MOEDA
+        total += renda.valor
+    linha = len(rendas) + 2
+    ws.cell(row=linha, column=4, value="TOTAL:").font = o["TOTAL_FONT"]
+    cel = ws.cell(row=linha, column=5, value=round(total, 2))
+    cel.number_format = FORMATO_MOEDA; cel.font = o["TOTAL_FONT"]
+    return ws
+
+
 def _resposta_xlsx(wb, nome_arquivo: str) -> Response:
     buf = io.BytesIO()
     wb.save(buf)
@@ -254,6 +285,7 @@ def planilha_mensal_endpoint(
     ws.cell(row=linha + 2, column=1, value="Saldo final (caixa 33%)").font = o["TOTAL_FONT"]
     ws.cell(row=linha + 2, column=2, value=round(db_mes.saldo_inicial + tot_c - tot_d, 2)).number_format = FORMATO_MOEDA
 
+    _montar_aba_dizimistas(o, wb, db_mes, db_mes.congregacao)
     for semana in semanas:
         _montar_aba_semana(o, wb, semana, db_mes, db_mes.congregacao)
 

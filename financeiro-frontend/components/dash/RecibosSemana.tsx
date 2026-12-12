@@ -522,6 +522,11 @@ export default function RecibosSemana({
                           {viaLabel}
                         </span>
                       ) : null}
+                      {(sug?.duplicado_lancado || sug?.duplicado_pendente) && (
+                        <span className="rounded bg-red-500/20 px-1.5 py-0.5 text-[11px] font-medium text-red-400">
+                          Possível duplicado
+                        </span>
+                      )}
                       {sug?.divergencia_valor && (
                         <span title="Possível divergência entre número e extenso">
                           <AlertTriangle className="h-3.5 w-3.5 text-amber-400" />
@@ -636,6 +641,29 @@ export default function RecibosSemana({
                   <p className="text-xs text-muted-foreground">
                     Extenso lido: <span className="italic">&ldquo;{sugAtual.valor_extenso}&rdquo;</span>
                   </p>
+                )}
+                {(sugAtual?.duplicado_lancado || sugAtual?.duplicado_pendente) && (
+                  <div className="flex items-start gap-2 rounded-md border border-red-500/50 bg-red-500/15 p-2 text-xs text-red-300">
+                    <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-red-400" />
+                    <span>
+                      {sugAtual?.duplicado_lancado
+                        ? "Este nº de recibo já foi lançado nesta congregação. Confira se não é duplicado antes de confirmar."
+                        : "Este nº de recibo já está pendente em outra semana. Confira se não é duplicado."}
+                    </span>
+                  </div>
+                )}
+                {sugAtual?.candidatos_nome && sugAtual.candidatos_nome.length > 0 && (
+                  <div className="rounded-md border border-sky-500/40 bg-sky-500/10 p-2 text-xs text-sky-200">
+                    <p className="mb-1">Nome lido: <strong>{sugAtual.nome || "—"}</strong>. Parecidos no cadastro desta congregação (toque para usar — nada é trocado sozinho):</p>
+                    <div className="flex flex-wrap gap-1">
+                      {sugAtual.candidatos_nome.map((c) => (
+                        <button key={c.dizimista_id} type="button" className="rounded bg-sky-500/20 px-2 py-1 hover:bg-sky-500/40"
+                          onClick={() => { setDizimistaId(String(c.dizimista_id)); setDizimistaNome(c.nome); }}>
+                          {c.nome} ({Math.round(c.similaridade * 100)}%)
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                 )}
                 {sugAtual?.divergencia_valor && (
                   <div className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-xs text-amber-300">

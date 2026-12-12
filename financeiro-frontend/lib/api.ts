@@ -177,6 +177,10 @@ export const confirmarRecibosConferidos = async (semanaId: number): Promise<{ co
     const response = await api.post(`/semanas/${semanaId}/recibos/confirmar-conferidos`);
     return response.data;
 }
+export const getPainelEntregas = async (mes: string, prazoDia = 10): Promise<{ mes: string; prazo_dia: number; congregacoes: import('./types').EntregaCongregacao[] }> => {
+    const response = await api.get(`/recibos/entregas`, { params: { mes, prazo_dia: prazoDia } });
+    return response.data;
+}
 export const excluirRecibo = async (reciboId: number): Promise<void> => {
     await api.delete(`/recibos/${reciboId}`);
 }

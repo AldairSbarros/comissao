@@ -38,6 +38,26 @@ export interface SugestaoOcr {
   status_conferencia?: "conferido_ok" | "divergente" | "pareado_sem_valor" | null;
   valor_par?: number | null;
   via_par?: string | null;
+  duplicado_lancado?: boolean | null;
+  duplicado_pendente?: boolean | null;
+  congregacao_nome?: string | null;
+  casa_oracao_numero?: string | null;
+  area_numero?: string | null;
+  candidatos_nome?: { dizimista_id: number; nome: string; similaridade: number }[] | null;
+}
+
+export interface EntregaCongregacao {
+  congregacao_id: number;
+  congregacao_nome: string;
+  numero_co?: string | null;
+  mes: string;
+  mes_existe: boolean;
+  semanas: number;
+  recibos_pendentes: number;
+  ocr_prontos_para_conferencia: number;
+  recibos_confirmados: number;
+  entregou: boolean;
+  alerta_prazo: boolean;
 }
 
 export interface ReciboPendente {

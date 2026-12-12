@@ -116,7 +116,7 @@ def test_planilha_mensal_resumo_e_abas(client: TestClient, setup_data: dict):
     resp = client.get(f"/meses/{mes['id']}/planilha", headers={"Authorization": f"Bearer {token}"})
     assert resp.status_code == 200
     wb = openpyxl.load_workbook(io.BytesIO(resp.content))
-    assert wb.sheetnames == ["Resumo", "Semana 1", "Semana 2"]
+    assert wb.sheetnames[0] == "Resumo" and wb.sheetnames[-2:] == ["Semana 1", "Semana 2"] and len(wb.sheetnames) == 4  # + aba Cong no formato manual
 
     ws = wb["Resumo"]
     valores = {}
