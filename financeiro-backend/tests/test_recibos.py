@@ -257,7 +257,10 @@ def test_excluir_pendente_remove_arquivo(client: TestClient, setup_data: dict, p
     assert restaram == []
 
 
-def test_reprocessar_ocr_sem_chave_400(client: TestClient, setup_data: dict, pasta_recibos):
+def test_reprocessar_ocr_sem_chave_400(client: TestClient, setup_data: dict, pasta_recibos, monkeypatch):
+    monkeypatch.setenv("OCR_PROVIDER", "claude")
+    monkeypatch.delenv("CLAUDE_SS_API_KEY", raising=False)
+    monkeypatch.delenv("CLAUDE_SS_BASE_URL", raising=False)
     token = setup_data["tokens"]["congregacao1_area1"]
     congregacao_id = setup_data["congregacoes"]["congregacao1_area1"].id
     _, semana = _criar_mes_semana(client, token, congregacao_id)
@@ -429,3 +432,23 @@ def test_pareamento_1a_e_2a_via_e_confirmacao_em_lote(client: TestClient, setup_
 
     semanas = client.get(f"/meses/{mes['id']}/semanas/", headers={"Authorization": f"Bearer {token}"}).json()
     assert semanas[0]["comissao"] == pytest.approx(150.0 * 0.33)
+
+
+def test_candidatos_nome_dicionario_sem_troca_silenciosa(db_session, setup_data: dict):
+    cong_id = setup_data["congregacoes"]["congregacao1_area1"].id
+    crud.create_dizimista_ofertante(db_session, schemas.DizimistaOfertanteCreate(nome="Nicolly Neri"), cong_id)
+    existentes = crud.get_dizimistas_ofertantes_by_congregacao(db_session, cong_id, limit=100)
+    sug = recibos._enriquecer_sugestao_com_dizimista({"nome": "Nicoly Nery"}, existentes)
+    assert sug["nome"] == "Nicoly Nery"  # nome lido preservado
+    assert sug["candidatos_nome"][0]["nome"] == "Nicolly Neri"
+    assert sug["candidatos_nome"][0]["similaridade"] >= 0.6
+
+
+def test_painel_entregas_lista_congregacoes(client: TestClient, setup_data: dict):
+    token = setup_data["tokens"]["congregacao1_area1"]
+    resp = client.get("/recibos/entregas", params={"mes": "2026/11"}, headers={"Authorization": f"Bearer {token}"})
+    assert resp.status_code == 200
+    dados = resp.json()
+    assert dados["mes"] == "2026/11"
+    assert len(dados["congregacoes"]) >= 1
+    assert all("entregou" in c and "alerta_prazo" in c for c in dados["congregacoes"])

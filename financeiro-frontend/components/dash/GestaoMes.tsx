@@ -38,6 +38,7 @@ import { Label } from "@/components/ui/label";
 // Nova importação do componente de análise de mês (versão completa do dash)
 import AnaliseMes from "@/components/dash/AnaliseMes";
 import RecibosSemana from "@/components/dash/RecibosSemana";
+import PainelEntregas from "@/components/dash/PainelEntregas";
 
 export default function GestaoMes({ congregacaoId }: { congregacaoId?: number }) {
   const { user } = useAuth();
@@ -259,6 +260,7 @@ export default function GestaoMes({ congregacaoId }: { congregacaoId?: number })
 
   return (
     <div className="space-y-6">
+      <PainelEntregas />
       <CriarMesForm onMesCriado={handleMesCriado} congregacaoId={alvoCongregacaoId} />
 
       <Card>

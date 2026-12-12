@@ -195,6 +195,18 @@ def _enriquecer_sugestao_com_dizimista(
     if diz is not None:
         enriquecida["dizimista_id"] = diz.id
         enriquecida["dizimista_nome_cadastro"] = diz.nome
+    # Dicionario da congregacao (planilhas digitadas importadas): candidatos
+    # parecidos para a tela de conferencia SUGERIR, sem trocar o nome lido.
+    if nome and nome.strip():
+        chave = _normalizar_nome(nome)
+        candidatos = sorted(
+            ((difflib.SequenceMatcher(None, chave, _normalizar_nome(d.nome)).ratio(), d) for d in existentes),
+            key=lambda item: item[0], reverse=True,
+        )
+        enriquecida["candidatos_nome"] = [
+            {"dizimista_id": d.id, "nome": d.nome, "similaridade": round(score, 3)}
+            for score, d in candidatos[:3] if score >= 0.60
+        ]
     return enriquecida
 
 
@@ -295,6 +307,8 @@ def _compactar_para_ocr(imagem_bytes: bytes) -> tuple[bytes, str]:
         from PIL import Image
 
         with Image.open(io.BytesIO(imagem_bytes)) as img:
+            from PIL import ImageOps
+            img = ImageOps.exif_transpose(img)  # foto de celular deitada
             img = img.convert("RGB")
             img.thumbnail((OCR_LADO_MAXIMO_PX, OCR_LADO_MAXIMO_PX), Image.LANCZOS)
             saida = io.BytesIO()
@@ -324,6 +338,18 @@ def _paginas_png(conteudo: bytes, nome: str) -> list[tuple[bytes, str, int | Non
     Levanta ValueError quando o arquivo nao e reconhecido.
     """
     eh_pdf = nome.lower().endswith(".pdf")
+    if not eh_pdf:
+        # Foto de celular: aplica a orientacao EXIF antes de guardar,
+        # senao a folha entra deitada e o OCR/recorte sofrem.
+        try:
+            from PIL import Image, ImageOps
+            with Image.open(io.BytesIO(conteudo)) as _img:
+                _img = ImageOps.exif_transpose(_img).convert("RGB")
+                _saida = io.BytesIO()
+                _img.save(_saida, format="PNG")
+                conteudo = _saida.getvalue()
+        except Exception:
+            pass
     try:
         import fitz  # PyMuPDF: divide PDF em paginas e normaliza imagens p/ PNG
     except ImportError:
@@ -430,6 +456,44 @@ def _parear_recibo_na_semana(db: Session, rec: models.ReciboPendente) -> models.
     return rec
 
 
+def _marcar_duplicado(db: Session, rec: models.ReciboPendente, sug: dict) -> dict:
+    """Avisa na sugestao se o numero do recibo ja foi lancado ou ja esta pendente.
+
+    Nao bloqueia nada: a conferencia humana decide. O bloqueio duro continua
+    na confirmacao (409 mesma congregacao + recibo + valor).
+    """
+    num = _normalizar_num_recibo(sug.get("numero_recibo"))
+    if not num:
+        return sug
+    lancadas = (
+        db.query(models.Renda)
+        .filter(models.Renda.congregacao_id == rec.congregacao_id,
+                models.Renda.numero_recibo.isnot(None))
+        .all()
+    )
+    if any(_normalizar_num_recibo(r.numero_recibo) == num for r in lancadas):
+        sug["duplicado_lancado"] = True
+    outros = (
+        db.query(models.ReciboPendente)
+        .filter(models.ReciboPendente.congregacao_id == rec.congregacao_id,
+                models.ReciboPendente.id != rec.id,
+                models.ReciboPendente.status == "pendente",
+                models.ReciboPendente.sugestao_ocr.isnot(None))
+        .all()
+    )
+    for outro in outros:
+        try:
+            sug_outro = json.loads(outro.sugestao_ocr)
+        except (TypeError, ValueError):
+            continue
+        if _normalizar_num_recibo(sug_outro.get("numero_recibo")) == num:
+            # 1a/2a via da mesma semana sao pareadas, nao duplicadas.
+            if outro.semana_id != rec.semana_id:
+                sug["duplicado_pendente"] = True
+            break
+    return sug
+
+
 def _aplicar_ocr_no_recibo(db: Session, rec: models.ReciboPendente) -> list[models.ReciboPendente]:
     """Executa OCR no recibo (1 ou varios na mesma folha), recorta/gira, vincula e pareia."""
     caminho_antigo = _caminho_absoluto(rec.arquivo)
@@ -492,7 +556,7 @@ def _aplicar_ocr_no_recibo(db: Session, rec: models.ReciboPendente) -> list[mode
     processados: list[models.ReciboPendente] = []
     for idx, sug in enumerate(resultados):
         nova_img = _recortar_e_girar_imagem(imagem, sug.get("box_2d"), sug.get("rotacao_graus"))
-        sug_enriquecida = _enriquecer_sugestao_com_dizimista(sug, existentes)
+        sug_enriquecida = _marcar_duplicado(db, rec, _enriquecer_sugestao_com_dizimista(sug, existentes))
         sug_json = json.dumps(sug_enriquecida, ensure_ascii=False)
 
         if idx == 0:
@@ -567,6 +631,70 @@ def _resolver_dizimista(db: Session, congregacao_id: int, payload: schemas.Recib
         return novo.id
     return None
 
+
+
+@router.get("/recibos/entregas")
+def painel_entregas(
+    mes: str,
+    prazo_dia: int = 10,
+    db: Session = Depends(get_db),
+    current_user: models.Usuario = Depends(get_current_user),
+):
+    """Painel de prestacao de contas: por congregacao acessivel, quem ja
+    entregou recibos no mes (formato AAAA/MM) e quem falta, com alerta
+    quando o prazo se aproxima. Cobre todas as congregacoes cadastradas
+    (ex.: 9, 13, 17 e 23), mesmo sem material enviado ainda."""
+    from datetime import date as _date
+
+    congregacoes = db.query(models.Congregacao).all()
+    hoje = _date.today()
+    resultado = []
+    for cong in congregacoes:
+        try:
+            verificar_acesso_congregacao(current_user, cong)
+        except HTTPException:
+            continue
+        mes_db = (
+            db.query(models.Mes)
+            .filter(models.Mes.congregacao_id == cong.id, models.Mes.nome == mes)
+            .first()
+        )
+        semanas = mes_db.semanas if mes_db else []
+        semana_ids = [sem.id for sem in semanas]
+        pendentes = confirmados = ocr_prontos = 0
+        if semana_ids:
+            recibos = (
+                db.query(models.ReciboPendente)
+                .filter(models.ReciboPendente.semana_id.in_(semana_ids))
+                .all()
+            )
+            pendentes = sum(1 for r in recibos if r.status == "pendente")
+            confirmados = sum(1 for r in recibos if r.status == "confirmado")
+            ocr_prontos = sum(1 for r in recibos if r.status == "pendente" and r.sugestao_ocr)
+        entregou = (pendentes + confirmados) > 0
+        # Alerta: mes corrente/passado, faltando entrega e prazo a <=2 dias ou vencido.
+        alerta = False
+        try:
+            ano_m, mes_m = (int(x) for x in mes.split("/"))
+            if not entregou and (ano_m, mes_m) <= (hoje.year, hoje.month):
+                if (ano_m, mes_m) < (hoje.year, hoje.month) or hoje.day >= max(1, prazo_dia - 2):
+                    alerta = True
+        except ValueError:
+            pass
+        resultado.append({
+            "congregacao_id": cong.id,
+            "congregacao_nome": cong.nome,
+            "numero_co": cong.numero_co,
+            "mes": mes,
+            "mes_existe": mes_db is not None,
+            "semanas": len(semanas),
+            "recibos_pendentes": pendentes,
+            "ocr_prontos_para_conferencia": ocr_prontos,
+            "recibos_confirmados": confirmados,
+            "entregou": entregou,
+            "alerta_prazo": alerta,
+        })
+    return {"mes": mes, "prazo_dia": prazo_dia, "congregacoes": resultado}
 
 @router.post("/semanas/{semana_id}/recibos/upload", response_model=list[schemas.ReciboPendente], status_code=status.HTTP_201_CREATED)
 async def upload_recibos_endpoint(

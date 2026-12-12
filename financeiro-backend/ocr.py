@@ -8,8 +8,16 @@ O resultado e SEMPRE sugestao: nada e lancado sem confirmacao humana na tela
 de conferencia. Sem chave configurada, `ocr_disponivel()` retorna False e o
 fluxo funciona 100% manual (digitacao olhando a foto).
 
-Provedores (variavel OCR_PROVIDER, default: gemini):
-- gemini: Google AI Studio (generateContent).
+PRIVACIDADE: por decisao do dono, os recibos das igrejas NAO vao para
+servidor de LLM externo. O default e o provedor LOCAL (modelo de visao
+quantizado rodando na propria VPS via Ollama). Provedores externos so
+sao usados se OCR_PROVIDER for configurado explicitamente para eles.
+
+Provedores (variavel OCR_PROVIDER, default: local):
+- local: Ollama na propria VPS (nada sai do servidor).
+  ENV: OCR_LOCAL_BASE_URL (default http://127.0.0.1:11434),
+  OCR_LOCAL_MODEL (default glm-ocr).
+- gemini: Google AI Studio (generateContent). EXTERNO.
   ENV: GEMINI_API_KEY (obrigatoria), OCR_GEMINI_MODEL (default gemini-2.0-flash).
 - muse: Meta API, formato OpenAI-compatible (chat/completions + image_url).
   ENV: MODEL_API_KEY (obrigatoria), META_API_URL (default https://api.meta.ai/v1),
@@ -39,13 +47,13 @@ _ROMANOS_CONGREGACAO = {
 }
 
 
-PROVEDORES_VALIDOS = ("gemini", "claude", "muse")
+PROVEDORES_VALIDOS = ("local", "gemini", "claude", "muse")
 
 
 def provedor() -> str:
-    """Provedor único de default: gemini. Valor inválido dá erro em vez de
-    cair silenciosamente no Muse (era o que 'gpt-6.1-sol' fazia)."""
-    p = os.environ.get("OCR_PROVIDER", "gemini").strip().lower()
+    """Provedor único de default: local (privacidade dos recibos).
+    Valor inválido dá erro; nunca cai silenciosamente num provedor externo."""
+    p = os.environ.get("OCR_PROVIDER", "local").strip().lower()
     if p not in PROVEDORES_VALIDOS:
         raise ValueError(
             f"OCR_PROVIDER inválido: {p!r}. Use um de: {', '.join(PROVEDORES_VALIDOS)}."
@@ -56,6 +64,9 @@ def provedor() -> str:
 def ocr_disponivel() -> bool:
     """True quando o provedor selecionado tem chave configurada."""
     p = provedor()
+    if p == "local":
+        # Local nao usa chave: basta o servico Ollama estar configurado.
+        return os.environ.get("OCR_LOCAL_ENABLED", "1").strip() not in ("0", "false", "False")
     if p == "gemini":
         return bool(os.environ.get("GEMINI_API_KEY"))
     if p == "claude":
@@ -138,7 +149,10 @@ def _prompt(
         "- via: '1a_via_branca' se for papel branco/caneta direta, '2a_via_azul' se for "
         "papel azul ou segunda via carbonada, ou null se nao der para distinguir.\n"
         "- congregacao_numero: numero da congregacao no cabecalho (ex.: '9', '13', '17', '23'; "
-        "converta algarismos romanos como XXIII para '23'). Se ausente, null."
+        "converta algarismos romanos como XXIII para '23'). Se ausente, null.\n"
+        "- congregacao_nome: nome manuscrito da congregacao (ex.: 'Amazonino Mendes').\n"
+        "- casa_oracao_numero: numero da Casa de Oracao no cabecalho.\n"
+        "- area_numero: numero da Area no cabecalho (ex.: '179')."
         f"{bloco_nomes}\n"
         "Nao invente valores: na duvida, null."
     )
@@ -281,6 +295,10 @@ def _normalizar(dados: dict) -> dict:
     cong = _normalizar_congregacao_numero(dados.get("congregacao_numero"))
     if cong is not None:
         resultado["congregacao_numero"] = cong
+    for campo in ("congregacao_nome", "casa_oracao_numero", "area_numero"):
+        v = dados.get(campo)
+        if v is not None and str(v).strip():
+            resultado[campo] = str(v).strip()
 
     if "rotacao_graus" in dados and dados["rotacao_graus"] is not None:
         try:
@@ -295,6 +313,57 @@ def _normalizar(dados: dict) -> dict:
         resultado["box_2d"] = box
 
     return resultado
+
+
+def _chamar_local(
+    imagem_bytes: bytes,
+    mime: str,
+    ano: int,
+    nomes_conhecidos: list[str] | None = None,
+    multiplos: bool = False,
+) -> tuple[str, str]:
+    """Modelo de visao LOCAL via Ollama na propria VPS.
+
+    Nenhum byte da imagem sai do servidor. Sem GPU, um modelo 7B
+    quantizado (Q4) leva minutos por pagina em CPU: o fluxo e em lote
+    (fila em background + progresso na tela), nao sincrono.
+    """
+    base = os.environ.get("OCR_LOCAL_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
+    modelo = os.environ.get("OCR_LOCAL_MODEL", "glm-ocr")
+    timeout = int(os.environ.get("OCR_LOCAL_TIMEOUT_SEGUNDOS", "1800"))
+    payload = {
+        "model": modelo,
+        "stream": False,
+        "format": "json",
+        "options": {"temperature": 0, "num_ctx": 8192},
+        "messages": [{
+            "role": "user",
+            "content": _prompt(ano, nomes_conhecidos=nomes_conhecidos, multiplos=multiplos),
+            "images": [base64.b64encode(imagem_bytes).decode("ascii")],
+        }],
+    }
+    try:
+        resp = httpx.post(f"{base}/api/chat", json=payload, timeout=timeout)
+    except httpx.HTTPError as exc:
+        raise ValueError(
+            f"OCR local indisponivel ({base}): {exc}. "
+            "Confira se o servico Ollama esta rodando na VPS."
+        ) from exc
+    if resp.status_code != 200:
+        raise ValueError(f"OCR local recusado (HTTP {resp.status_code}): {resp.text[:300]}")
+    try:
+        corpo = resp.json()
+        return corpo["message"]["content"], resp.text
+    except (KeyError, ValueError) as exc:
+        raise ValueError(f"Resposta inesperada do OCR local: {resp.text[:300]}") from exc
+
+
+def _extrair_local(imagem_bytes, mime, ano, nomes_conhecidos=None):
+    texto, raw = _chamar_local(imagem_bytes, mime, ano, nomes_conhecidos=nomes_conhecidos, multiplos=False)
+    try:
+        return _normalizar(_extrair_lista_json(texto)[0])
+    except ValueError as exc:
+        raise ValueError(f"Resposta inesperada do OCR local: {raw[:300]}") from exc
 
 
 def _chamar_muse(
@@ -561,6 +630,8 @@ def extrair_recibo(
     """
     ano = _ano_padrao(ano)
     p = provedor()
+    if p == "local":
+        return _extrair_local(imagem_bytes, mime, ano, nomes_conhecidos=nomes_conhecidos)
     if p == "gemini":
         return _extrair_gemini(imagem_bytes, mime, ano, nomes_conhecidos=nomes_conhecidos)
     if p == "claude":
@@ -577,7 +648,9 @@ def extrair_recibos(
     """Le uma foto ou pagina escaneada com 1 ou varios recibos e devolve lista normalizada."""
     ano = _ano_padrao(ano)
     p = provedor()
-    if p == "gemini":
+    if p == "local":
+        texto, raw = _chamar_local(imagem_bytes, mime, ano, nomes_conhecidos=nomes_conhecidos, multiplos=True)
+    elif p == "gemini":
         texto, raw = _chamar_gemini(imagem_bytes, mime, ano, nomes_conhecidos=nomes_conhecidos, multiplos=True)
     elif p == "claude":
         texto, raw = _chamar_claude(imagem_bytes, mime, ano, nomes_conhecidos=nomes_conhecidos, multiplos=True)
